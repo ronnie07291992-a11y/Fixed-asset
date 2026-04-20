@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FAMMS PRO | Full Patch v2.2</title>
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <script src="https://unpkg.com/html5-qrcode"></script>
+
+    <style>
+        :root { --primary: #0f172a; --accent: #2563eb; --success: #10b981; --bg: #f1f5f9; }
+        body { font-family: system-ui, sans-serif; background: var(--bg); margin: 0; padding-bottom: 30px; }
+        header { background: var(--primary); color: white; padding: 25px 15px; text-align: center; }
+        .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 15px; margin-top: -20px; }
+        .card { background: white; padding: 15px; border-radius: 12px; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1); border-top: 4px solid var(--accent); }
+        .card small { color: #64748b; font-size: 10px; text-transform: uppercase; }
+        .card div { font-size: 1.1rem; font-weight: 800; margin-top: 5px; }
+        
+        /* Scanner Container */
+        #reader { width: 100%; max-width: 450px; margin: 10px auto; border-radius: 12px; overflow: hidden; display: none; background: black; }
+
+        .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 10px 15px; }
+        .btn { padding: 14px; border: none; border-radius: 8px; color: white; font-weight: bold; cursor: pointer; font-size: 13px; }
+        .btn-scan { background: #8b5cf6; grid-column: span 2; }
+        .btn-import { background: var(--accent); }
+        .btn-reset { background: #64748b; }
+
+        .search-area { padding: 10px 15px; }
+        #searchBox { width: 100%; padding: 12px; border: 1px solid #ddd; border-radius: 8px; font-size: 16px; }
+        
+        .table-wrap { margin-top: 15px; background: white; overflow-x: auto; }
+        table { width: 100%; border-collapse: collapse; min-width: 900px; }
+        th { background: #f8fafc; padding: 12px; text-align: left; font-size: 11px; color: #475569; border-bottom: 2px solid #e2e8f0; }
+        td { padding: 12px; border-bottom: 1px solid #f1f5f9; font-size: 13px; }
+    </style>
+</head>
+<body>
+
+<header><div style="font-size: 24px; font-weight: 800;">FAMMS PRO</div></header>
+
+<div id="reader"></div>
+
+<div class="stats">
+    <div class="card"><small>ASSETS LOADED</small><div id="stat-count">0</div></div>
+    <div class="card" style="border-top-color: var(--success);"><small>TOTAL AMOUNT</small><div id="stat-value">₱ 0</div></div>
+</div>
+
+<div class="actions">
+    <button class="btn btn-scan" id="scanBtn" onclick="toggleScanner()">📷 SCAN BARCODE</button>
+    <button class="btn btn-import" onclick="document.getElementById('xlFile').click()">📥 IMPORT MASTERFILE</button>
+    <button class="btn btn-reset" onclick="resetData()">🗑️ RESET</button>
+    <input type="file" id="xlFile" hidden accept=".xlsm, .xlsx">
+</div>
+
+<div class="search-area">
+    <input type="text" id="searchBox" placeholder="Search Barcode or Employee..." onkeyup="filterData(this.value)">
+</div>
+
+<div class="table-wrap">
+    <table>
+        <thead>
+            <tr>
+                <th>BARCODE</th>
+                <th>ASSET NO.</th>
+                <th>DESCRIPTION</th>
+                <th>AMOUNT</th>
+                <th>ACCOUNTABLE EMPLOYEE</th>
+            </tr>
+        </thead>
+        <tbody id="dataTable">
+            <tr><td colspan="5" style="text-align:center; padding:40px; color:#94a3b8;">No data loaded.</td></tr>
+        </tbody>
+    </table>
+</div>
+
+<script>
+    let db = JSON.parse(localStorage.getItem('fams_patched_db')) || [];
+    let html5QrCode;
+
+    window.onload = () => { if(db.length > 0) renderTable(db); };
+
+    // --- IMPORT LOGIC ---
+    document.getElementById('xlFile').addEventListener('change', function(e) {
+        const reader = new FileReader();
+        reader.onload = (evt) => {
+            try {
+                const bstr = evt.target.result;
+                const workbook = XLSX.read(bstr, { type: 'binary' });
+                const worksheet = workbook.Sheets[workbook.SheetNames[0]];
+                const range = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: "" });
+                
+                let headerRowIndex = range.findIndex(row => 
+                    row.some(cell => cell.toString().toUpperCase().includes("BARCODE"))
+                );
+                if (headerRowIndex === -1) headerRowIndex = 0;
+
+                const raw = XLSX.utils.sheet_to_json(worksheet, { range: headerRowIndex, defval: "" });
+
+                db = raw.map(row => {
+                    const find = (target) => {
+                        for (let k in row) {
+                            let cleanK = k.toString().replace(/[\s\/\.\_\-]/g, "").toUpperCase();
+                            if (cleanK.includes(target)) return row[k];
+                        }
+                        return "";
+                    };
+                    let barcodeVal = find("BARCODENUMBER") || find("BARCODE");
+                    if (!barcodeVal) return null;
+                    return {
+                        barcode: barcodeVal,
+                        assetNo: find("ASSETNO"),
+                        desc: find("PODESCRIPTION") || find("DESCRIPTION"),
+                        amount: parseFloat(find("AMOUNT").toString().replace(/[^\d\.]/g, "")) || 0,
+                        employee: find("ACCOUNTABLEEMPLOYEE") || find("EMPLOYEE")
+                    };
+                }).filter(item => item !== null);
+
+                localStorage.setItem('fams_patched_db', JSON.stringify(db));
+                renderTable(db);
+                alert("Success! " + db.length + " assets imported.");
+            } catch (err) { alert("Error: " + err.message); }
+        };
+        reader.readAsBinaryString(e.target.files[0]);
+    });
+
+    function renderTable(data) {
+        const tbody = document.getElementById('dataTable');
+        let total = 0;
+        tbody.innerHTML = data.map(item => {
+            total += item.amount;
+            return `<tr>
+                <td><b>${item.barcode}</b></td>
+                <td>${item.assetNo}</td>
+                <td>${item.desc}</td>
+                <td>₱${item.amount.toLocaleString()}</td>
+                <td>${item.employee}</td>
+            </tr>`;
+        }).join('');
+        document.getElementById('stat-count').innerText = data.length;
+        document.getElementById('stat-value').innerText = '₱ ' + total.toLocaleString();
+    }
+
+    function filterData(q) {
+        const filtered = db.filter(i => 
+            i.barcode.toString().includes(q) || 
+            (i.employee && i.employee.toLowerCase().includes(q.toLowerCase()))
+        );
+        renderTable(filtered);
+    }
+
+    // --- SCANNER LOGIC ---
+    function toggleScanner() {
+        const readerDiv = document.getElementById('reader');
+        if (readerDiv.style.display === 'none') {
+            readerDiv.style.display = 'block';
+            html5QrCode = new Html5Qrcode("reader");
+            
+            html5QrCode.start(
+                { facingMode: "environment" }, 
+                { fps: 20, qrbox: { width: 280, height: 180 } },
+                (text) => {
+                    document.getElementById('searchBox').value = text;
+                    filterData(text);
+                    if (navigator.vibrate) navigator.vibrate(100);
+                    stopScanner();
+                },
+                (err) => { /* scanning... */ }
+            ).catch(err => {
+                alert("Camera Error: Buksan ang file sa CHROME APP, hindi sa File Viewer.");
+                readerDiv.style.display = 'none';
+            });
+            document.getElementById('scanBtn').innerText = "🛑 STOP SCANNING";
+        } else {
+            stopScanner();
+        }
+    }
+
+    function stopScanner() {
+        if (html5QrCode) {
+            html5QrCode.stop().then(() => {
+                document.getElementById('reader').style.display = 'none';
+                document.getElementById('scanBtn').innerText = "📷 SCAN BARCODE";
+            }).catch(e => console.error(e));
+        }
+    }
+
+    function resetData() {
+        if(confirm("Reset everything?")) {
+            localStorage.removeItem('fams_patched_db');
+            location.reload();
+        }
+    }
+</script>
+</body>
+</html>
